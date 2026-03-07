@@ -213,9 +213,9 @@ class CourseResource extends Resource
                     ->sortable()
                     ->badge(),
 
-                Tables\Columns\TextColumn::make('students_count')
+                Tables\Columns\TextColumn::make('enrollments_count')
                     ->label('Students')
-                    ->counts('students')
+                    ->counts('enrollments')
                     ->sortable(),
 
                 Tables\Columns\TextColumn::make('price')
