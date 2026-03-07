@@ -95,7 +95,7 @@ class CouponController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => $coupon->getValidationMessage($coursePrice, $course->id),
+            'message' => 'Coupon applied successfully',
             'discount_amount' => $discountAmount,
             'final_amount' => $finalAmount,
             'course_price' => $coursePrice,

@@ -233,7 +233,7 @@ class Course extends Model
     public function getEffectivePrice(): float
     {
         // Return discounted price if available, otherwise regular price
-        return $this->discounted_price ?? $this->price;
+        return $this->discound_price ?? $this->price;
     }
 
     public function getBundleSavings(): float

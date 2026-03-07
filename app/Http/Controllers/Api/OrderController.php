@@ -89,15 +89,9 @@ class OrderController extends Controller
         ]);
 
         // 5. Calculate pricing from DB
-        $coursePrice = $course->getEffectivePrice();
-        $discountAmount = 0;
-
-        if ($course->discound_price && $course->discound_price < $course->price) {
-            $discountAmount = $course->price - $course->discound_price;
-            $finalAmount = $course->discound_price;
-        } else {
-            $finalAmount = $course->price;
-        }
+        $originalPrice = (float) $course->price;
+        $effectivePrice = (float) $course->getEffectivePrice();
+        $courseDiscount = max(0, $originalPrice - $effectivePrice);
 
         // 6. Handle coupon validation and application
         $coupon = null;
@@ -105,12 +99,13 @@ class OrderController extends Controller
         if ($request->filled('coupon_code')) {
             $coupon = Coupon::where('code', strtoupper($request->coupon_code))->first();
 
-            if ($coupon && $coupon->isValidForCourse($course->id, $course->price)) {
-                $couponDiscount = $coupon->getDiscountAmount($course->price);
+            // Apply coupon to the EFFECTIVE price (cumulative)
+            if ($coupon && $coupon->isValidForCourse($course->id, $effectivePrice)) {
+                $couponDiscount = $coupon->getDiscountAmount($effectivePrice);
             } else {
                 return response()->json([
                     'success' => false,
-                    'message' => $coupon ? $coupon->getValidationMessage($course->price, $course->id) : 'Invalid coupon code'
+                    'message' => $coupon ? $coupon->getValidationMessage($effectivePrice, $course->id) : 'Invalid coupon code'
                 ], 400);
             }
         }
@@ -122,8 +117,8 @@ class OrderController extends Controller
             $order = Order::create([
                 'user_id' => $user->id,
                 'course_id' => $course->id,
-                'amount' => $course->price,
-                'discount_amount' => $course->discound_price,
+                'amount' => $originalPrice,
+                'discount_amount' => $courseDiscount,
                 'coupon_id' => $coupon ? $coupon->id : null,
                 'coupon_discount' => $couponDiscount,
                 'status' => 'pending',
@@ -144,8 +139,8 @@ class OrderController extends Controller
                 'success' => true,
                 'message' => 'Order created successfully. Please wait for admin approval.',
                 'order_number' => $order->order_number,
-                'amount' => $course->price,
-                'discount_amount' => $course->discound_price,
+                'amount' => $originalPrice,
+                'discount_amount' => $courseDiscount,
                 'coupon_discount' => $couponDiscount,
                 'final_amount' => $finalAmountWithCoupon,
                 'status' => 'pending',
