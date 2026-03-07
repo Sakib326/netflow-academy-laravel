@@ -119,14 +119,14 @@ class CourseResource extends Resource
                         Forms\Components\TextInput::make('price')
                             ->numeric()
                             ->default(0.00)
-                            ->prefix('$')
+                            ->prefix('৳')
                             ->step(0.01)
                             ->live(),
 
                         Forms\Components\TextInput::make('discound_price')
                             ->label('Discount Price')
                             ->numeric()
-                            ->prefix('$')
+                            ->prefix('৳')
                             ->step(0.01)
                             ->visible(fn (Get $get) => $get('price') > 0)
                             ->lt('price'),
@@ -219,11 +219,13 @@ class CourseResource extends Resource
                     ->sortable(),
 
                 Tables\Columns\TextColumn::make('price')
-                    ->money('USD')
+                    ->label('Price')
+                    ->money('BDT')
                     ->sortable()
+                    ->getStateUsing(fn ($record) => $record->getEffectivePrice())
                     ->description(function ($record) {
-                        if ($record->discound_price) {
-                            return 'Was: $' . number_format($record->price, 2);
+                        if ($record->discound_price && $record->discound_price < $record->price) {
+                            return 'Was: ৳' . number_format($record->price, 2);
                         }
                         return null;
                     })
@@ -231,7 +233,7 @@ class CourseResource extends Resource
 
                 Tables\Columns\TextColumn::make('discound_price')
                     ->label('Discount')
-                    ->money('USD')
+                    ->money('BDT')
                     ->placeholder('No discount')
                     ->toggleable(isToggledHiddenByDefault: true),
                 BadgeColumn::make('course_type')
@@ -253,10 +255,6 @@ class CourseResource extends Resource
                     })
                     ->placeholder('N/A'),
 
-                TextColumn::make('effective_price')
-                    ->label('Effective Price')
-                    ->money('USD')
-                    ->getStateUsing(fn ($record) => $record->getEffectivePrice()),
                 Tables\Columns\TextColumn::make('status')
                     ->badge()
                     ->color(fn (string $state): string => match ($state) {

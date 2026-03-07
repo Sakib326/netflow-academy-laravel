@@ -70,26 +70,36 @@ class OrderResource extends Resource
 
                     Forms\Components\Section::make('Pricing')->schema([
                         Forms\Components\TextInput::make('amount')
+                            ->label('Regular Price')
                             ->numeric()
-                            ->prefix('$')
+                            ->prefix('৳')
                             ->step(0.01)
                             ->required()
                             ->disabled(fn ($record) => $record !== null),
 
                         Forms\Components\TextInput::make('discount_amount')
-                            ->label('Discount Amount')
+                            ->label('Course Discount')
                             ->numeric()
-                            ->prefix('$')
+                            ->prefix('৳')
+                            ->step(0.01)
+                            ->default(0)
+                            ->disabled(fn ($record) => $record !== null),
+
+                        Forms\Components\TextInput::make('coupon_discount')
+                            ->label('Coupon Discount')
+                            ->numeric()
+                            ->prefix('৳')
                             ->step(0.01)
                             ->default(0)
                             ->disabled(fn ($record) => $record !== null),
 
                         Forms\Components\Placeholder::make('final_amount')
-                            ->label('Final Amount')
+                            ->label('Final Total Paid')
                             ->content(function ($get) {
                                 $amount = $get('amount') ?? 0;
-                                $discount = $get('discount_amount') ?? 0;
-                                return '$' . number_format(max(0, $amount - $discount), 2);
+                                $courseDiscount = $get('discount_amount') ?? 0;
+                                $couponDiscount = $get('coupon_discount') ?? 0;
+                                return '৳' . number_format(max(0, $amount - $courseDiscount - $couponDiscount), 2);
                             }),
                     ])->columns(3),
                 ])->columnSpan(2),
@@ -157,12 +167,13 @@ class OrderResource extends Resource
                     }),
 
                 TextColumn::make('amount')
-                    ->label('Amount')
-                    ->money('USD')
+                    ->label('Total Paid')
+                    ->money('BDT')
+                    ->getStateUsing(fn ($record) => $record->getFinalAmount())
                     ->sortable()
                     ->description(function ($record) {
-                        if ($record->discount_amount > 0) {
-                            return 'Discount: $' . number_format($record->discount_amount, 2);
+                        if ($record->getTotalDiscount() > 0) {
+                            return 'Original: ৳' . number_format($record->amount, 2) . ' | Total Discount: ৳' . number_format($record->getTotalDiscount(), 2);
                         }
                         return null;
                     }),

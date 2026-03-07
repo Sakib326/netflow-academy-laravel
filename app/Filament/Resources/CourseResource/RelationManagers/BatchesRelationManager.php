@@ -107,7 +107,7 @@ class BatchesRelationManager extends RelationManager
                                         Forms\Components\TextInput::make('payment_amount')
                                             ->label('Amount')
                                             ->numeric()
-                                            ->prefix('$')
+                                            ->prefix('৳')
                                             ->columnSpan(1),
 
                                         Forms\Components\Select::make('payment_status')
@@ -201,7 +201,7 @@ class BatchesRelationManager extends RelationManager
 
                 Tables\Columns\TextColumn::make('total_revenue')
                     ->label('Revenue')
-                    ->money('USD')
+                    ->money('BDT')
                     ->getStateUsing(function ($record) {
                         return $record->enrollments()
                             ->join('payments', 'enrollments.user_id', '=', 'payments.user_id')
