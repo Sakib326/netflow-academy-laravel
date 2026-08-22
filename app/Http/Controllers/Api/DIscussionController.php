@@ -20,7 +20,6 @@ use OpenApi\Attributes as OA;
         new OA\Property(property: "name", type: "string", example: "Jane Doe"),
         new OA\Property(property: "avatar", type: "string", nullable: true, example: "https://example.com/storage/avatars/jane.jpg"),
         new OA\Property(property: "enrolled_courses", type: "array", items: new OA\Items(type: "object")),
-        new OA\Property(property: "current_batch", type: "object", nullable: true),
     ]
 )]
 #[OA\Schema(
@@ -79,6 +78,7 @@ class DIscussionController extends Controller
         summary: "List all discussion threads",
         description: "Returns paginated discussion threads. Optionally filter by course_id.",
         tags: ["Discussions"],
+        security: [["sanctum" => []]],
         parameters: [
             new OA\Parameter(
                 name: "course_id",
@@ -87,6 +87,7 @@ class DIscussionController extends Controller
                 schema: new OA\Schema(type: "integer"),
                 description: "Filter discussions by course ID"
             ),
+
             new OA\Parameter(
                 name: "page",
                 in: "query",
@@ -140,13 +141,12 @@ class DIscussionController extends Controller
     {
 
 
-        // Add debug logging at the start
+        $user = $request->user();
         \Log::info('Discussion API called', [
+            'user_id' => $user?->id,
+            'user_role' => $user?->role,
             'course_id' => $course_id,
             'query_params' => $request->all(),
-            'url' => $request->fullUrl(),
-            'method' => $request->method(),
-            'headers' => $request->headers->all()
         ]);
 
         try {
@@ -163,18 +163,48 @@ class DIscussionController extends Controller
                     ], 404);
                 }
             }
-
+            
             $perPage = min((int)$request->get('per_page', 10), 50);
 
-            $query = Discussion::with(['user.enrollments.course', 'user.enrollments.batch'])
+            $query = Discussion::with(['user.enrollments.course'])
                 ->where('discussable_type', Course::class)
                 ->whereNull('parent_id')
                 ->withCount('replies')
                 ->latest();
 
-            // Filter by course if provided
+            // Filter by course or user's enrolled courses
             if ($courseId) {
+                // Ensure the user actually has access to this course? The user requested 'normal user create discussion only those course has access, also can see, reply or other only those criteria'.
+                // If the user wants strict scoping:
+                $user = $request->user();
+                if ($user) {
+                     if (!$this->checkEnrollment($user, $courseId)) {
+                         return response()->json([
+                             'message' => 'Forbidden',
+                             'error' => 'You do not have access to discussions for this course.'
+                         ], 403);
+                     }
+                }
                 $query->where('discussable_id', $courseId);
+            } else {
+                $user = $request->user();
+                if ($user && !in_array($user->role ?? '', ['admin'])) {
+                    // Auto-fetch only courses they are enrolled in
+                    $enrolledCourseIds = Enrollment::where('user_id', $user->id)
+                        ->where('status', 'active')
+                        ->get()
+                        ->pluck('batch.course_id') // We still need the batch logic to FIND the course_id if not direct
+                        ->unique()
+                        ->filter()
+                        ->toArray();
+                    
+                    \Log::info('User enrollment check', [
+                        'user_id' => $user->id,
+                        'enrolled_course_ids' => $enrolledCourseIds
+                    ]);
+                        
+                    $query->whereIn('discussable_id', $enrolledCourseIds);
+                }
             }
 
             if ($request->filled('search')) {
@@ -189,17 +219,17 @@ class DIscussionController extends Controller
                 $query->where('is_question', $request->boolean('is_question'));
             }
 
+            \Log::info('Final Discussion Query', [
+                'sql' => $query->toSql(),
+                'bindings' => $query->getBindings(),
+                'total_count_before_pagination' => (clone $query)->count()
+            ]);
+
             $threads = $query->paginate($perPage);
 
             $threads->getCollection()->transform(function ($t) use ($course) {
                 try {
-                    // Get user's enrolled courses and current batch for this course
-                    $userEnrollments = $t->user->enrollments()->where('status', 'active')->with(['course', 'batch'])->get();
-                    $currentBatch = null;
-
-                    if ($course) {
-                        $currentBatch = $userEnrollments->where('batch.course_id', $course->id)->first()?->batch;
-                    }
+                    $userEnrollments = $t->user->enrollments()->where('status', 'active')->with(['course'])->get();
 
                     return [
                         'id' => $t->id,
@@ -216,17 +246,11 @@ class DIscussionController extends Controller
                             'avatar' => $t->user->avatar ? asset('storage/' . $t->user->avatar) : null,
                             'enrolled_courses' => $userEnrollments->map(function ($enrollment) {
                                 return [
-                                    'id' => $enrollment->course->id,
-                                    'title' => $enrollment->course->title,
+                                    'id' => $enrollment->course->id ?? ($enrollment->batch->course_id ?? null),
+                                    'title' => $enrollment->course->title ?? ($enrollment->batch->course->title ?? 'Unknown Course'),
                                     'enrollment_status' => $enrollment->status,
                                 ];
                             }),
-                            'current_batch' => $currentBatch ? [
-                                'id' => $currentBatch->id,
-                                'name' => $currentBatch->name,
-                                'start_date' => $currentBatch->start_date,
-                                'end_date' => $currentBatch->end_date,
-                            ] : null,
                         ],
                         'replies_count' => $t->replies_count,
                         'created_at' => $t->created_at,
@@ -263,6 +287,7 @@ class DIscussionController extends Controller
                     required: ["title", "content"],
                     properties: [
                         new OA\Property(property: "course_id", type: "integer", nullable: true, example: 1),
+
                         new OA\Property(property: "title", type: "string", example: "Question about this course"),
                         new OA\Property(property: "content", type: "string", example: "I don't understand this concept."),
                         new OA\Property(property: "is_question", type: "boolean", example: true),
@@ -282,50 +307,41 @@ class DIscussionController extends Controller
     {
         try {
             $request->validate([
-                'course_id' => 'nullable|integer|exists:courses,id',
+                'course_id' => 'required|integer|exists:courses,id',
                 'title' => 'required|string|max:200',
                 'content' => 'required|string|max:10000',
                 'is_question' => 'boolean',
             ]);
 
             $courseId = $course_id ?? $request->get('course_id');
-            $course = null;
-
-            // If course_id is provided, validate it exists
-            if ($courseId) {
-                $course = Course::find($courseId);
-                if (!$course) {
-                    return response()->json([
-                        'message' => 'Course not found',
-                        'error' => "Course with ID {$courseId} does not exist"
-                    ], 404);
-                }
+            $courseModel = Course::find($courseId);
+            
+            if (!$courseModel) {
+                return response()->json([
+                    'message' => 'Course not found',
+                    'error' => "Course with ID {$courseId} does not exist"
+                ], 404);
             }
+            
+            $discussableType = Course::class;
+            $discussableId = $courseId;
 
             $user = $request->user();
 
             // Check enrollment only if course is specified
-            if ($course) {
-                $enrolled = Enrollment::whereHas('batch', function ($query) use ($course) {
-                    $query->where('course_id', $course->id);
-                })
-                    ->where('user_id', $user->id)
-                    ->where('status', 'active')
-                    ->exists();
-
-                // Uncomment if you want to enforce enrollment
-                // if (!$enrolled) {
-                //     return response()->json([
-                //         'message' => 'Not enrolled',
-                //         'error' => 'You must be enrolled to post in this course.'
-                //     ], 403);
-                // }
+            if ($courseModel) {
+                if (!$this->checkEnrollment($user, $courseId)) {
+                    return response()->json([
+                        'message' => 'Not enrolled',
+                        'error' => 'You must be enrolled to post in this course.'
+                    ], 403);
+                }
             }
 
             $post = Discussion::create([
                 'user_id' => $user->id,
-                'discussable_type' => Course::class,
-                'discussable_id' => $courseId,
+                'discussable_type' => $discussableType,
+                'discussable_id' => $discussableId,
                 'parent_id' => null,
                 'title' => $request->title,
                 'content' => $request->content,
@@ -334,16 +350,16 @@ class DIscussionController extends Controller
                 'upvotes' => 0,
             ]);
 
-            $post->load(['user.enrollments.course', 'user.enrollments.batch']);
+            $post->load(['user.enrollments.course']);
 
             // Get user's current batch for this course
             $currentBatch = null;
             $enrolledCourses = collect();
 
-            if ($course) {
+            if ($courseModel) {
                 $currentBatch = $post->user->enrollments()
-                    ->whereHas('batch', function ($query) use ($course) {
-                        $query->where('course_id', $course->id);
+                    ->whereHas('batch', function ($query) use ($courseModel) {
+                        $query->where('course_id', $courseModel->id);
                     })
                     ->where('status', 'active')
                     ->with('batch')
@@ -371,17 +387,11 @@ class DIscussionController extends Controller
                     'avatar' => $post->user->avatar ? asset('storage/' . $post->user->avatar) : null,
                     'enrolled_courses' => $enrolledCourses->map(function ($enrollment) {
                         return [
-                            'id' => $enrollment->batch->course->id,
-                            'title' => $enrollment->batch->course->title,
+                            'id' => $enrollment->course->id ?? ($enrollment->batch->course_id ?? null),
+                            'title' => $enrollment->course->title ?? ($enrollment->batch->course->title ?? 'Unknown Course'),
                             'enrollment_status' => $enrollment->status,
                         ];
                     }),
-                    'current_batch' => $currentBatch ? [
-                        'id' => $currentBatch->id,
-                        'name' => $currentBatch->name,
-                        'start_date' => $currentBatch->start_date,
-                        'end_date' => $currentBatch->end_date,
-                    ] : null,
                 ],
                 'created_at' => $post->created_at,
                 'updated_at' => $post->updated_at,
@@ -406,6 +416,7 @@ class DIscussionController extends Controller
         summary: "Get a discussion thread with replies",
         description: "Returns the thread and its replies with user enrollment info.",
         tags: ["Discussions"],
+        security: [["sanctum" => []]],
         parameters: [
             new OA\Parameter(name: "id", in: "path", required: true, schema: new OA\Schema(type: "integer"))
         ],
@@ -418,32 +429,31 @@ class DIscussionController extends Controller
     public function show(int $id)
     {
         try {
-            $thread = Discussion::with(['user.enrollments.course', 'user.enrollments.batch', 'discussable'])
+            $thread = Discussion::with(['user.enrollments.course', 'discussable'])
                 ->whereNull('parent_id')
                 ->findOrFail($id);
 
-            $replies = Discussion::with(['user.enrollments.course', 'user.enrollments.batch'])
+            $user = $request->user();
+            $courseModel = $thread->discussable;
+
+            // Strict enrollment/access check for seeing the thread
+            if ($courseModel instanceof Course) {
+                if (!$this->checkEnrollment($user, $courseModel->id)) {
+                    return response()->json([
+                        'message' => 'Forbidden',
+                        'error' => 'You do not have access to this course discussion.'
+                    ], 403);
+                }
+            }
+
+            $replies = Discussion::with(['user.enrollments.course'])
                 ->where('parent_id', $thread->id)
                 ->orderBy('created_at', 'asc')
                 ->get();
 
-            // Get course from discussable (might be null)
-            $course = $thread->discussable;
-            $currentBatch = null;
-
-            if ($course) {
-                $currentBatch = $thread->user->enrollments()
-                    ->whereHas('batch', function ($query) use ($course) {
-                        $query->where('course_id', $course->id);
-                    })
-                    ->where('status', 'active')
-                    ->with('batch')
-                    ->first()?->batch;
-            }
-
             $enrolledCourses = $thread->user->enrollments()
                 ->where('status', 'active')
-                ->with('batch.course')
+                ->with('course')
                 ->get();
 
             return response()->json([
@@ -463,38 +473,20 @@ class DIscussionController extends Controller
                         'avatar' => $thread->user->avatar ? asset('storage/' . $thread->user->avatar) : null,
                         'enrolled_courses' => $enrolledCourses->map(function ($enrollment) {
                             return [
-                                'id' => $enrollment->batch->course->id,
-                                'title' => $enrollment->batch->course->title,
+                                'id' => $enrollment->course->id ?? ($enrollment->batch->course_id ?? null),
+                                'title' => $enrollment->course->title ?? ($enrollment->batch->course->title ?? 'Unknown Course'),
                                 'enrollment_status' => $enrollment->status,
                             ];
                         }),
-                        'current_batch' => $currentBatch ? [
-                            'id' => $currentBatch->id,
-                            'name' => $currentBatch->name,
-                            'start_date' => $currentBatch->start_date,
-                            'end_date' => $currentBatch->end_date,
-                        ] : null,
                     ],
                     'created_at' => $thread->created_at,
                     'updated_at' => $thread->updated_at,
                 ],
-                'replies' => $replies->map(function ($r) use ($course) {
+                'replies' => $replies->map(function ($r) {
                     try {
-                        $replyBatch = null;
-
-                        if ($course) {
-                            $replyBatch = $r->user->enrollments()
-                                ->whereHas('batch', function ($query) use ($course) {
-                                    $query->where('course_id', $course->id);
-                                })
-                                ->where('status', 'active')
-                                ->with('batch')
-                                ->first()?->batch;
-                        }
-
                         $replyEnrolledCourses = $r->user->enrollments()
                             ->where('status', 'active')
-                            ->with('batch.course')
+                            ->with('course')
                             ->get();
 
                         return [
@@ -513,17 +505,11 @@ class DIscussionController extends Controller
                                 'avatar' => $r->user->avatar ? asset('storage/' . $r->user->avatar) : null,
                                 'enrolled_courses' => $replyEnrolledCourses->map(function ($enrollment) {
                                     return [
-                                        'id' => $enrollment->batch->course->id,
-                                        'title' => $enrollment->batch->course->title,
+                                        'id' => $enrollment->course->id ?? ($enrollment->batch->course_id ?? null),
+                                        'title' => $enrollment->course->title ?? ($enrollment->batch->course->title ?? 'Unknown Course'),
                                         'enrollment_status' => $enrollment->status,
                                     ];
                                 }),
-                                'current_batch' => $replyBatch ? [
-                                    'id' => $replyBatch->id,
-                                    'name' => $replyBatch->name,
-                                    'start_date' => $replyBatch->start_date,
-                                    'end_date' => $replyBatch->end_date,
-                                ] : null,
                             ],
                             'created_at' => $r->created_at,
                             'updated_at' => $r->updated_at,
@@ -589,24 +575,20 @@ class DIscussionController extends Controller
             ]);
 
             $user = $request->user();
-            $course = $thread->discussable;
+
+            $courseModel = null;
+            if ($thread->discussable_type === \App\Models\Course::class) {
+                $courseModel = $thread->discussable;
+            }
 
             // Check enrollment only if thread has a course
-            if ($course) {
-                $enrolled = Enrollment::whereHas('batch', function ($query) use ($course) {
-                    $query->where('course_id', $course->id);
-                })
-                    ->where('user_id', $user->id)
-                    ->where('status', 'active')
-                    ->exists();
-
-                // Uncomment if you want to enforce enrollment
-                // if (!$enrolled) {
-                //     return response()->json([
-                //         'message' => 'Not enrolled',
-                //         'error' => 'You must be enrolled to reply in this course.'
-                //     ], 403);
-                // }
+            if ($courseModel) {
+                if (!$this->checkEnrollment($user, $courseModel->id)) {
+                    return response()->json([
+                        'message' => 'Not enrolled',
+                        'error' => 'You must be enrolled to reply in this course.'
+                    ], 403);
+                }
             }
 
             $reply = Discussion::create([
@@ -621,22 +603,11 @@ class DIscussionController extends Controller
                 'upvotes' => 0,
             ]);
 
-            $reply->load(['user.enrollments.course', 'user.enrollments.batch']);
-            $currentBatch = null;
-
-            if ($course) {
-                $currentBatch = $reply->user->enrollments()
-                    ->whereHas('batch', function ($query) use ($course) {
-                        $query->where('course_id', $course->id);
-                    })
-                    ->where('status', 'active')
-                    ->with('batch')
-                    ->first()?->batch;
-            }
+            $reply->load(['user.enrollments.course']);
 
             $enrolledCourses = $reply->user->enrollments()
                 ->where('status', 'active')
-                ->with('batch.course')
+                ->with('course')
                 ->get();
 
             return response()->json([
@@ -655,17 +626,11 @@ class DIscussionController extends Controller
                     'avatar' => $reply->user->avatar ? asset('storage/' . $reply->user->avatar) : null,
                     'enrolled_courses' => $enrolledCourses->map(function ($enrollment) {
                         return [
-                            'id' => $enrollment->batch->course->id,
-                            'title' => $enrollment->batch->course->title,
+                            'id' => $enrollment->course->id ?? ($enrollment->batch->course_id ?? null),
+                            'title' => $enrollment->course->title ?? ($enrollment->batch->course->title ?? 'Unknown Course'),
                             'enrollment_status' => $enrollment->status,
                         ];
                     }),
-                    'current_batch' => $currentBatch ? [
-                        'id' => $currentBatch->id,
-                        'name' => $currentBatch->name,
-                        'start_date' => $currentBatch->start_date,
-                        'end_date' => $currentBatch->end_date,
-                    ] : null,
                 ],
                 'created_at' => $reply->created_at,
                 'updated_at' => $reply->updated_at,
@@ -723,11 +688,15 @@ class DIscussionController extends Controller
         try {
             $post = Discussion::with('discussable')->findOrFail($id);
             $user = $request->user();
-            $course = $post->discussable;
+
+            $courseModel = null;
+            if ($post->discussable_type === \App\Models\Course::class) {
+                $courseModel = $post->discussable;
+            }
 
             // Check permissions: owner, course instructor, or admin
             $canUpdate = $post->user_id === $user->id ||
-                        ($course && $course->instructor_id === $user->id) ||
+                        ($courseModel && $courseModel->instructor_id === $user->id) ||
                         in_array($user->role ?? '', ['admin']);
 
             if (!$canUpdate) {
@@ -795,17 +764,21 @@ class DIscussionController extends Controller
         try {
             $post = Discussion::with('discussable')->findOrFail($id);
             $user = $request->user();
-            $course = $post->discussable;
+            
+            $courseModel = null;
+            if ($post->discussable_type === \App\Models\Course::class) {
+                $courseModel = $post->discussable;
+            }
 
             // Check permissions: owner, course instructor, or admin
             $canDelete = $post->user_id === $user->id ||
-                        ($course && $course->instructor_id === $user->id) ||
+                        ($courseModel && $courseModel->instructor_id === $user->id) ||
                         in_array($user->role ?? '', ['admin']);
 
             if (!$canDelete) {
                 return response()->json([
                     'message' => 'Forbidden',
-                    'error' => 'You can only delete your own posts.'
+                    'error' => 'You do not have permission to delete this post.'
                 ], 403);
             }
 
@@ -852,6 +825,16 @@ class DIscussionController extends Controller
         try {
             $discussion = Discussion::findOrFail($id);
             $user = $request->user();
+
+            // Enrollment check
+            if ($discussion->discussable_type === Course::class) {
+                if (!$this->checkEnrollment($user, $discussion->discussable_id)) {
+                    return response()->json([
+                        'message' => 'Forbidden',
+                        'error' => 'You must be enrolled to upvote in this course.'
+                    ], 403);
+                }
+            }
 
             // Check if Discussion model has toggleUpvote method
             if (method_exists($discussion, 'toggleUpvote')) {
@@ -945,5 +928,85 @@ class DIscussionController extends Controller
                 'error' => $e->getMessage()
             ], 500);
         }
+    }
+
+    #[OA\Get(
+        path: "/api/discussions/enrolled-courses",
+        summary: "Get enrolled courses",
+        description: "Returns a list of courses the authenticated user is currently enrolled in, meant for the frontend discussions dropdown.",
+        tags: ["Discussions"],
+        security: [["sanctum" => []]],
+        responses: [
+            new OA\Response(
+                response: 200,
+                description: "Success",
+                content: new OA\JsonContent(
+                    type: "array",
+                    items: new OA\Items(
+                        properties: [
+                            new OA\Property(property: "id", type: "integer", example: 1),
+                            new OA\Property(property: "title", type: "string", example: "Laravel Masterclass")
+                        ]
+                    )
+                )
+            ),
+            new OA\Response(response: 500, description: "Server error")
+        ]
+    )]
+    public function enrolledCourses(Request $request)
+    {
+        try {
+            $user = $request->user();
+
+            $enrolledCourses = Enrollment::where('user_id', $user->id)
+                ->where('status', 'active')
+                ->whereHas('batch.course')
+                ->with('batch.course')
+                ->get()
+                ->pluck('batch.course')
+                ->unique('id')
+                ->filter()
+                ->map(function ($course) {
+                    return [
+                        'id' => $course->id,
+                        'title' => $course->title,
+                    ];
+                })
+                ->values();
+
+            return response()->json($enrolledCourses);
+
+        } catch (Exception $e) {
+            \Log::error('Error fetching enrolled courses: ' . $e->getMessage());
+            return response()->json([
+                'message' => 'An error occurred while fetching enrolled courses',
+                'error' => $e->getMessage()
+            ], 500);
+        }
+    }
+
+    /**
+     * Check if user is enrolled in a course or is admin/instructor
+     */
+    private function checkEnrollment($user, $courseId)
+    {
+        if (!$user) return false;
+
+        // Admin always has access
+        if (in_array($user->role ?? '', ['admin'])) return true;
+
+        $course = Course::find($courseId);
+        if (!$course) return false;
+
+        // Instructor always has access
+        if ($course->instructor_id === $user->id) return true;
+
+        // Check active enrollment
+        return Enrollment::where('user_id', $user->id)
+            ->whereHas('batch', function($q) use ($courseId) {
+                $q->where('course_id', $courseId);
+            })
+            ->where('status', 'active')
+            ->exists();
     }
 }

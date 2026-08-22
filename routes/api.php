@@ -120,14 +120,17 @@ Route::middleware('auth:sanctum')->group(function () {
 // Main discussion routes - flexible and robust
 Route::prefix('discussions')->name('discussions.')->group(function () {
 
-    // Public routes
-    Route::get('/', [DIscussionController::class, 'index'])->name('index');
-    Route::get('/{discussion}', [DIscussionController::class, 'show'])
-        ->where('discussion', '[0-9]+')
-        ->name('show');
-
     // Protected routes requiring authentication
     Route::middleware('auth:sanctum')->group(function () {
+        
+        // Public/Read operations (now protected)
+        Route::get('/', [DIscussionController::class, 'index'])->name('index');
+        Route::get('/{discussion}', [DIscussionController::class, 'show'])
+            ->where('discussion', '[0-9]+')
+            ->name('show');
+        
+        // Fetch enrolled courses for discussions
+        Route::get('/enrolled-courses', [DIscussionController::class, 'enrolledCourses'])->name('enrolled_courses');
 
         // CRUD operations
         Route::post('/', [DIscussionController::class, 'store'])->name('store');

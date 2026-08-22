@@ -7,7 +7,6 @@ use App\Filament\Resources\DiscussionResource\RelationManagers;
 use App\Models\Discussion;
 use App\Models\User;
 use App\Models\Course;
-use App\Models\Lesson;
 use Filament\Forms;
 use Filament\Forms\Form;
 use Filament\Resources\Resource;
@@ -95,33 +94,14 @@ class DiscussionResource extends Resource
                     ->description('Link this discussion to specific course content')
                     ->icon('heroicon-o-link')
                     ->schema([
-                        Forms\Components\Select::make('discussable_type')
-                            ->label('Discussion Type')
-                            ->options([
-                                'App\\Models\\Course' => 'Course Discussion',
-                                'App\\Models\\Lesson' => 'Lesson Discussion',
-                            ])
-                            ->live()
-                            ->afterStateUpdated(fn (Set $set) => $set('discussable_id', null)),
+                        Forms\Components\Hidden::make('discussable_type')
+                            ->default('App\\Models\\Course'),
 
                         Forms\Components\Select::make('discussable_id')
-                            ->label('Select Item')
-                            ->options(function (Get $get) {
-                                $type = $get('discussable_type');
-                                if ($type === 'App\\Models\\Course') {
-                                    return Course::pluck('title', 'id')->toArray();
-                                } elseif ($type === 'App\\Models\\Lesson') {
-                                    return Lesson::with('course')
-                                        ->get()
-                                        ->mapWithKeys(fn ($lesson) => [
-                                            $lesson->id => "{$lesson->course->title} - {$lesson->title}"
-                                        ])
-                                        ->toArray();
-                                }
-                                return [];
-                            })
+                            ->label('Select Course')
+                            ->options(Course::pluck('title', 'id')->toArray())
                             ->searchable()
-                            ->visible(fn (Get $get) => filled($get('discussable_type'))),
+                            ->required(),
                     ])
                     ->columns(2)
                     ->collapsible()
@@ -172,17 +152,9 @@ class DiscussionResource extends Resource
                 Tables\Columns\Layout\Stack::make([
                     Tables\Columns\TextColumn::make('discussable_type')
                         ->label('Type')
-                        ->formatStateUsing(fn (string $state): string => match($state) {
-                            'App\\Models\\Course' => 'Course',
-                            'App\\Models\\Lesson' => 'Lesson',
-                            default => 'General'
-                        })
+                        ->formatStateUsing(fn (string $state): string => 'Course')
                         ->badge()
-                        ->color(fn (string $state): string => match($state) {
-                            'App\\Models\\Course' => 'success',
-                            'App\\Models\\Lesson' => 'warning',
-                            default => 'gray'
-                        }),
+                        ->color('success'),
 
                     Tables\Columns\TextColumn::make('discussable.title')
                         ->label('Related Content')
@@ -252,14 +224,6 @@ class DiscussionResource extends Resource
                     ->relationship('user', 'name')
                     ->searchable()
                     ->preload()
-                    ->multiple(),
-
-                Tables\Filters\SelectFilter::make('discussable_type')
-                    ->label('Content Type')
-                    ->options([
-                        'App\\Models\\Course' => 'Course Discussions',
-                        'App\\Models\\Lesson' => 'Lesson Discussions',
-                    ])
                     ->multiple(),
 
                 Tables\Filters\TernaryFilter::make('is_question')
