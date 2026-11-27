@@ -7,6 +7,7 @@ use App\Http\Controllers\Controller;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\Storage;
@@ -475,14 +476,26 @@ class AuthController extends Controller
         // Generate a 6-digit code
         $resetCode = (string) random_int(100000, 999999);
 
-        // Save the code and expiration date (e.g., 10 minutes from now)
+        // Only persist the code once it is actually delivered, so a failed send
+        // never leaves an unusable code sitting in the database.
+        try {
+            Mail::to($user->email)->send(new PasswordResetCodeMail($user, $resetCode));
+        } catch (\Throwable $e) {
+            Log::error('Failed to send password reset code', [
+                'user_id' => $user->id,
+                'email' => $user->email,
+                'error' => $e->getMessage(),
+            ]);
+
+            throw ValidationException::withMessages([
+                'email' => ['We could not send the reset code right now. Please try again in a few minutes.'],
+            ]);
+        }
+
         $user->update([
             'password_reset_code' => $resetCode,
-            'password_reset_expires_at' => now()->addMinutes(10)
+            'password_reset_expires_at' => now()->addMinutes(10),
         ]);
-
-        // Send the email using the Mailable class
-        Mail::to($user->email)->send(new PasswordResetCodeMail($user, $resetCode));
 
         return response()->json(['message' => 'A password reset code has been sent to your email.']);
     }
@@ -521,7 +534,8 @@ class AuthController extends Controller
 
         // Check if the code is valid and not expired
         if (!$user->password_reset_code ||
-            $user->password_reset_code !== $request->code ||
+            !$user->password_reset_expires_at ||
+            !hash_equals($user->password_reset_code, (string) $request->code) ||
             $user->password_reset_expires_at->isPast()) {
             throw ValidationException::withMessages([
                 'code' => ['The reset code is invalid or has expired.'],
