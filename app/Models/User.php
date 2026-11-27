@@ -8,6 +8,7 @@ use App\Mail\EmailVerificationCodeMail;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Laravel\Sanctum\HasApiTokens;
 use OpenApi\Attributes as OA;
@@ -191,7 +192,6 @@ class User extends Authenticatable implements FilamentUser
         $this->forceFill([
             'email_verification_code' => $code,
             'email_verification_expires_at' => now()->addMinutes(self::EMAIL_VERIFICATION_TTL_MINUTES),
-            'email_verification_sent_at' => now(),
         ])->save();
 
         return $code;
@@ -222,21 +222,41 @@ class User extends Authenticatable implements FilamentUser
             return false;
         }
 
-        return !$this->email_verification_sent_at
-            || $this->email_verification_sent_at->addSeconds(self::EMAIL_VERIFICATION_RESEND_SECONDS)->isPast();
+        if (!$this->email_verification_sent_at) {
+            return true;
+        }
+
+        return $this->email_verification_sent_at
+            ->copy()
+            ->addSeconds(self::EMAIL_VERIFICATION_RESEND_SECONDS)
+            ->isPast();
     }
 
-    public function sendEmailVerificationNotification(): void
+    public function sendEmailVerificationNotification(): bool
     {
         if ($this->hasVerifiedEmail()) {
-            return;
+            return false;
         }
 
         $code = $this->issueEmailVerificationCode();
 
-        Mail::to($this->email)->send(
-            new EmailVerificationCodeMail($this, $code, self::EMAIL_VERIFICATION_TTL_MINUTES)
-        );
+        try {
+            Mail::to($this->email)->send(
+                new EmailVerificationCodeMail($this, $code, self::EMAIL_VERIFICATION_TTL_MINUTES)
+            );
+
+            $this->forceFill(['email_verification_sent_at' => now()])->save();
+
+            return true;
+        } catch (\Throwable $e) {
+            Log::error('Failed to send email verification code', [
+                'user_id' => $this->id,
+                'email' => $this->email,
+                'error' => $e->getMessage(),
+            ]);
+
+            return false;
+        }
     }
 
     public function orders()

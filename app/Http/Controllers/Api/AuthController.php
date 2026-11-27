@@ -89,12 +89,15 @@ class AuthController extends Controller
             'is_active' => true,
         ]);
 
-        $user->sendEmailVerificationNotification();
+        $sent = $user->sendEmailVerificationNotification();
 
         return response()->json([
-            'message' => 'User registered successfully. Please check your email for the verification code.',
+            'message' => $sent
+                ? 'User registered successfully. Please check your email for the verification code.'
+                : 'User registered successfully, but we could not send the verification email. Please use "resend verification" in a moment.',
             'user' => $user,
             'email_verified' => false,
+            'verification_email_sent' => $sent,
         ], 201);
     }
 
@@ -189,7 +192,11 @@ class AuthController extends Controller
             ]);
         }
 
-        $user->sendEmailVerificationNotification();
+        if (!$user->sendEmailVerificationNotification()) {
+            throw ValidationException::withMessages([
+                'email' => ['We could not send the verification email right now. Please try again in a few minutes.'],
+            ]);
+        }
 
         return response()->json([
             'message' => 'A new verification code has been sent to your email.',

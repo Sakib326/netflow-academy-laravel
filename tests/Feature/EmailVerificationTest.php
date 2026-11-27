@@ -158,6 +158,35 @@ class EmailVerificationTest extends TestCase
             ->assertJsonValidationErrors('email');
     }
 
+    public function test_registration_succeeds_even_when_mail_transport_fails(): void
+    {
+        Mail::shouldReceive('to')->andThrow(new \RuntimeException('Network is unreachable'));
+
+        $response = $this->registerUser();
+
+        $response->assertStatus(201)
+            ->assertJsonPath('email_verified', false)
+            ->assertJsonPath('verification_email_sent', false);
+
+        $this->assertDatabaseHas('users', ['email' => 'john@example.com']);
+    }
+
+    public function test_resend_reports_failure_and_does_not_start_cooldown(): void
+    {
+        $this->registerUser();
+        $user = User::where('email', 'john@example.com')->first();
+        $user->forceFill(['email_verification_sent_at' => now()->subMinutes(5)])->save();
+
+        Mail::shouldReceive('to')->andThrow(new \RuntimeException('Network is unreachable'));
+
+        $this->postJson('/api/auth/resend-verification', ['email' => 'john@example.com'])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors('email');
+
+        $user->refresh();
+        $this->assertTrue($user->canResendEmailVerification());
+    }
+
     public function test_verification_code_is_not_exposed_in_responses(): void
     {
         $this->registerUser();
