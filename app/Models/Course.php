@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use OpenApi\Attributes as OA;
 
 #[OA\Schema(
@@ -93,9 +94,13 @@ class Course extends Model
 
     protected $casts = [
         'price' => 'decimal:2',
+        'discound_price' => 'decimal:2',
+        'is_free' => 'boolean',
+        'is_featured' => 'boolean',
+        'is_active' => 'boolean',
         'start_date' => 'date',
         'end_date' => 'date',
-         'bundle_courses' => 'array',
+        'bundle_courses' => 'array',
     ];
 
     // Relations
@@ -152,7 +157,7 @@ class Course extends Model
     // Helper Functions
     public function isFree()
     {
-        return $this->price == 0;
+        return (bool) ($this->is_free || $this->price == 0 || $this->price === null);
     }
 
     public function isPublished()
@@ -224,28 +229,32 @@ class Course extends Model
     public function getBundlePrice(): float
     {
         if (!$this->isBundle()) {
-            return $this->price;
+            return (float) ($this->price ?? 0.0);
         }
 
-        return $this->getBundledCourses()->sum('price') * 0.85; // 15% bundle discount
+        return (float) ($this->getBundledCourses()->sum('price') * 0.85); // 15% bundle discount
     }
 
     public function getEffectivePrice(): float
     {
+        if ($this->is_free) {
+            return 0.0;
+        }
+
         // Return discounted price if available, otherwise regular price
-        return $this->discound_price ?? $this->price;
+        return (float) ($this->discound_price ?? $this->price ?? 0.0);
     }
 
     public function getBundleSavings(): float
     {
         if (!$this->isBundle()) {
-            return 0;
+            return 0.0;
         }
 
         $originalTotal = $this->getBundleOriginalPrice();
         $bundlePrice = $this->getEffectivePrice(); // Use bundle's own price/discounted_price
 
-        return max(0, $originalTotal - $bundlePrice);
+        return (float) max(0, $originalTotal - $bundlePrice);
     }
 
     public function getBundleOriginalPrice(): float
@@ -254,7 +263,7 @@ class Course extends Model
             return $this->getEffectivePrice();
         }
 
-        return $this->getBundledCourses()->sum(function ($course) {
+        return (float) $this->getBundledCourses()->sum(function ($course) {
             return $course->getEffectivePrice();
         });
     }

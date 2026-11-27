@@ -56,12 +56,12 @@ class AuthController extends Controller
         responses: [
             new OA\Response(
                 response: 201,
-                description: "User registered successfully",
+                description: "User registered, verification code emailed",
                 content: new OA\JsonContent(
                     properties: [
-                        new OA\Property(property: "message", type: "string", example: "User registered successfully"),
+                        new OA\Property(property: "message", type: "string", example: "User registered successfully. Please check your email for the verification code."),
                         new OA\Property(property: "user", ref: "#/components/schemas/User"),
-                        new OA\Property(property: "token", type: "string"),
+                        new OA\Property(property: "email_verified", type: "boolean", example: false),
                     ]
                 )
             ),
@@ -89,13 +89,111 @@ class AuthController extends Controller
             'is_active' => true,
         ]);
 
+        $user->sendEmailVerificationNotification();
+
+        return response()->json([
+            'message' => 'User registered successfully. Please check your email for the verification code.',
+            'user' => $user,
+            'email_verified' => false,
+        ], 201);
+    }
+
+    #[OA\Post(
+        path: "/api/auth/verify-email",
+        summary: "Verify email address",
+        description: "Verify the user's email using the 6-digit code sent on registration.",
+        tags: ["Authentication"],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ["email", "code"],
+                properties: [
+                    new OA\Property(property: "email", type: "string", format: "email", example: "john@example.com"),
+                    new OA\Property(property: "code", type: "string", example: "123456", description: "The 6-digit code from the email."),
+                ]
+            )
+        ),
+        responses: [
+            new OA\Response(
+                response: 200,
+                description: "Email verified successfully",
+                content: new OA\JsonContent(
+                    properties: [
+                        new OA\Property(property: "message", type: "string", example: "Email verified successfully"),
+                        new OA\Property(property: "user", ref: "#/components/schemas/User"),
+                        new OA\Property(property: "token", type: "string"),
+                    ]
+                )
+            ),
+            new OA\Response(response: 422, description: "Invalid or expired code"),
+        ]
+    )]
+    public function verifyEmail(Request $request)
+    {
+        $request->validate([
+            'email' => 'required|email|exists:users,email',
+            'code' => 'required|digits:6',
+        ]);
+
+        $user = User::where('email', $request->email)->first();
+
+        if (!$user->emailVerificationCodeIsValid($request->code)) {
+            throw ValidationException::withMessages([
+                'code' => ['The verification code is invalid or has expired.'],
+            ]);
+        }
+
+        $user->markEmailAsVerified();
+
         $token = $user->createToken('auth-token')->plainTextToken;
 
         return response()->json([
-            'message' => 'User registered successfully',
-            'user' => $user,
+            'message' => 'Email verified successfully',
+            'user' => $user->fresh(),
             'token' => $token,
-        ], 201);
+        ]);
+    }
+
+    #[OA\Post(
+        path: "/api/auth/resend-verification",
+        summary: "Resend verification code",
+        description: "Send a new 6-digit verification code to an unverified account.",
+        tags: ["Authentication"],
+        requestBody: new OA\RequestBody(
+            required: true,
+            content: new OA\JsonContent(
+                required: ["email"],
+                properties: [new OA\Property(property: "email", type: "string", format: "email", example: "john@example.com")]
+            )
+        ),
+        responses: [
+            new OA\Response(response: 200, description: "Verification code resent"),
+            new OA\Response(response: 429, description: "Please wait before requesting another code"),
+        ]
+    )]
+    public function resendVerification(Request $request)
+    {
+        $request->validate(['email' => 'required|email|exists:users,email']);
+
+        $user = User::where('email', $request->email)->first();
+
+        if ($user->hasVerifiedEmail()) {
+            throw ValidationException::withMessages([
+                'email' => ['This email address is already verified.'],
+            ]);
+        }
+
+        if (!$user->canResendEmailVerification()) {
+            throw ValidationException::withMessages([
+                'email' => ['Please wait a moment before requesting a new code.'],
+            ]);
+        }
+
+        $user->sendEmailVerificationNotification();
+
+        return response()->json([
+            'message' => 'A new verification code has been sent to your email.',
+        ]);
     }
 
     #[OA\Post(
@@ -149,6 +247,12 @@ class AuthController extends Controller
         if (!$user->is_active) {
             throw ValidationException::withMessages([
                 'email' => ['Your account is inactive. Please contact support.'],
+            ]);
+        }
+
+        if (!$user->hasVerifiedEmail()) {
+            throw ValidationException::withMessages([
+                'email' => ['Please verify your email address before logging in.'],
             ]);
         }
 

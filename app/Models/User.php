@@ -4,9 +4,11 @@
 
 namespace App\Models;
 
+use App\Mail\EmailVerificationCodeMail;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
+use Illuminate\Support\Facades\Mail;
 use Laravel\Sanctum\HasApiTokens;
 use OpenApi\Attributes as OA;
 use Filament\Models\Contracts\FilamentUser;
@@ -53,21 +55,28 @@ class User extends Authenticatable implements FilamentUser
     use HasApiTokens;
     use HasFactory;
     use Notifiable;
+    public const EMAIL_VERIFICATION_TTL_MINUTES = 15;
+    public const EMAIL_VERIFICATION_RESEND_SECONDS = 60;
+
     protected $fillable = [
            'name', 'email', 'phone', 'password', 'role', 'avatar', 'is_active', 'bio', 'email_verified_at', 'designation',
-           'password_reset_code', 'password_reset_expires_at' // <-- Add these
+           'password_reset_code', 'password_reset_expires_at',
+           'email_verification_code', 'email_verification_expires_at', 'email_verification_sent_at'
        ];
 
     protected $hidden = [
         'password', 'remember_token',
-        'password_reset_code', 'password_reset_expires_at' // <-- Add these
+        'password_reset_code', 'password_reset_expires_at',
+        'email_verification_code', 'email_verification_expires_at', 'email_verification_sent_at'
     ];
 
     protected $casts = [
         'email_verified_at' => 'datetime',
         'is_active' => 'boolean',
         'role' => 'string',
-        'password_reset_expires_at' => 'datetime', // <-- Add this
+        'password_reset_expires_at' => 'datetime',
+        'email_verification_expires_at' => 'datetime',
+        'email_verification_sent_at' => 'datetime',
     ];
 
     // Relations
@@ -173,6 +182,61 @@ class User extends Authenticatable implements FilamentUser
     public function hasVerifiedEmail(): bool
     {
         return !is_null($this->email_verified_at);
+    }
+
+    public function issueEmailVerificationCode(): string
+    {
+        $code = (string) random_int(100000, 999999);
+
+        $this->forceFill([
+            'email_verification_code' => $code,
+            'email_verification_expires_at' => now()->addMinutes(self::EMAIL_VERIFICATION_TTL_MINUTES),
+            'email_verification_sent_at' => now(),
+        ])->save();
+
+        return $code;
+    }
+
+    public function emailVerificationCodeIsValid(string $code): bool
+    {
+        if ($this->hasVerifiedEmail() || !$this->email_verification_code || !$this->email_verification_expires_at) {
+            return false;
+        }
+
+        return hash_equals($this->email_verification_code, $code)
+            && !$this->email_verification_expires_at->isPast();
+    }
+
+    public function markEmailAsVerified(): bool
+    {
+        return $this->forceFill([
+            'email_verified_at' => now(),
+            'email_verification_code' => null,
+            'email_verification_expires_at' => null,
+        ])->save();
+    }
+
+    public function canResendEmailVerification(): bool
+    {
+        if ($this->hasVerifiedEmail()) {
+            return false;
+        }
+
+        return !$this->email_verification_sent_at
+            || $this->email_verification_sent_at->addSeconds(self::EMAIL_VERIFICATION_RESEND_SECONDS)->isPast();
+    }
+
+    public function sendEmailVerificationNotification(): void
+    {
+        if ($this->hasVerifiedEmail()) {
+            return;
+        }
+
+        $code = $this->issueEmailVerificationCode();
+
+        Mail::to($this->email)->send(
+            new EmailVerificationCodeMail($this, $code, self::EMAIL_VERIFICATION_TTL_MINUTES)
+        );
     }
 
     public function orders()

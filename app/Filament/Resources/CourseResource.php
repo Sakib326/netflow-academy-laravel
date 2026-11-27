@@ -224,7 +224,7 @@ class CourseResource extends Resource
                     ->sortable()
                     ->getStateUsing(fn ($record) => $record->getEffectivePrice())
                     ->description(function ($record) {
-                        if ($record->discound_price && $record->discound_price < $record->price) {
+                        if ($record->discound_price && $record->price && $record->discound_price < $record->price) {
                             return 'Was: ৳' . number_format($record->price, 2);
                         }
                         return null;
