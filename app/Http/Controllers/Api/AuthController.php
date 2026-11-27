@@ -258,9 +258,13 @@ class AuthController extends Controller
         }
 
         if (!$user->hasVerifiedEmail()) {
-            throw ValidationException::withMessages([
-                'email' => ['Please verify your email address before logging in.'],
-            ]);
+            return response()->json([
+                'message' => 'Please verify your email address before logging in.',
+                'email_unverified' => true,
+                'errors' => [
+                    'email' => ['Please verify your email address before logging in.'],
+                ],
+            ], 422);
         }
 
         $token = $user->createToken('auth-token')->plainTextToken;

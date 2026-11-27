@@ -61,6 +61,7 @@ class EmailVerificationTest extends TestCase
         ]);
 
         $response->assertStatus(422)
+            ->assertJsonPath('email_unverified', true)
             ->assertJsonValidationErrors('email');
     }
 
